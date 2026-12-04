@@ -1,4 +1,4 @@
-import os, re, json, requests
+import os, re, json, html, requests
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone, timedelta
 
@@ -15,11 +15,15 @@ HTTP.headers["User-Agent"] = "Game-Coupon-Notifier (GitHub Actions)"
 
 # 외부에서 가져온 값은 이 형식에 맞는 코드만 사용 (링크/마크다운 주입 방지)
 CODE_RE = re.compile(r"^[A-Z0-9]{4,30}$")
+# 리버스: 1999 한국 서버 코드는 한글·소문자가 섞여 있어 대소문자를 그대로 두고 한글까지 허용
+CODE_RE_KEEP_CASE = re.compile(r"^[A-Za-z0-9가-힣]{4,30}$")
+KEEP_CASE = {"r1999"}
 
 # 웹 교환 페이지가 없는 게임은 코드와 함께 입력 위치 안내를 보여 줌
 GUIDES = {
     "wuwa":   "게임 내 터미널 → 설정 → 기타 설정 → 교환 코드에 입력하세요.",
     "petit":  "게임 내 설정 → 계정 → 교환 코드에 입력하세요.",
+    "r1999":  "게임 내 좌측 하단 메뉴 → 설정 → 교환 코드에 입력하세요.",
 }
 
 # 보상 아이템 한국어 이름 (게임 데이터 기준, 영어 이름은 소문자로 비교)
@@ -141,11 +145,11 @@ ITEM_KO = {
     "weekly challenge supply pack": "군가의 중주 물자 상자",
 }
 
-def parse_codes(s):
-    # 공백/쉼표로 나누고 대문자로 변환, 입력 순서를 유지하며 중복 제거
+def parse_codes(s, keep_case=False):
+    # 공백/쉼표로 나누고 대문자로 변환(keep_case면 그대로), 입력 순서를 유지하며 중복 제거
     if not s:
         return []
-    return list(dict.fromkeys(c.upper() for c in re.split(r"[\s,]+", s) if c))
+    return list(dict.fromkeys(c if keep_case else c.upper() for c in re.split(r"[\s,]+", s) if c))
 
 NUM_WORDS = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
              "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10}
@@ -268,6 +272,24 @@ def fetch_petit_wiki(_):
         codes.append((code, rewards))
     return codes
 
+def fetch_r1999_sim(_):
+    # 리버스 1999 시뮬레이터(한국 서버) 쿠폰 페이지. 코드는 <code> 태그, 기간 한정 코드는 그 뒤에
+    # "YYYY-MM-DD HH:MM (KST) 까지"가 붙음. 미리 만들어 둔 페이지라 갱신이 늦을 수 있어 만료일로 한 번 더 거름
+    r = HTTP.get("https://www.reverse1999-simulator.com/ko/coupon", timeout=TIMEOUT)
+    r.raise_for_status()
+    kst = timezone(timedelta(hours=9))
+    now = datetime.now(kst)
+    codes = []
+    for block in r.text.split("<code")[1:]:
+        code = re.match(r"[^>]*>([^<]+)</code>", block)
+        if not code:
+            continue
+        until = re.search(r"(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}) \(KST\) 까지", block)
+        if until and now > datetime(*map(int, until.groups()), tzinfo=kst):
+            continue
+        codes.append((html.unescape(code.group(1)).strip(), ""))
+    return codes
+
 # (키, 수동 입력 환경변수, 게임 이름, 버튼용 짧은 이름, 교환 URL(없으면 None),
 #  수집처 [(이름, 함수, 인자[, 실패 시 대신 쓸 (이름, 함수, 인자)])])
 GAMES = [
@@ -281,9 +303,11 @@ GAMES = [
      [("wiki", fetch_wuwa_wiki, None)]),
     ("petit",   "PETIT",   "쁘띠 플래닛",    "쁘띠",   None,
      [("wiki", fetch_petit_wiki, None)]),
+    ("r1999",   "R1999",   "리버스: 1999",   "리버스", None,
+     [("simulator", fetch_r1999_sim, None)]),
 ]
 
-def collect(sources, name):
+def collect(sources, name, keep_case=False):
     # 코드 → 보상, 로그. 실패하면 예비 수집처로 대신하고, 그것도 없거나 실패하면 나머지로 계속 진행
     # (게임별로 동시에 실행되므로 로그는 모아 두었다가 게임 순서대로 출력)
     found, log = {}, []
@@ -297,8 +321,10 @@ def collect(sources, name):
         else:
             continue
         for code, rewards in items:
-            code = str(code).strip().upper()
-            if CODE_RE.match(code):
+            code = str(code).strip()
+            if not keep_case:
+                code = code.upper()
+            if (CODE_RE_KEEP_CASE if keep_case else CODE_RE).match(code):
                 found[code] = found.get(code) or format_rewards(str(rewards))
         log.append(f"[DEBUG] {name} {label}: {len(items)}개")
     return found, log
@@ -306,7 +332,7 @@ def collect(sources, name):
 def collect_all():
     # 모든 게임을 동시에 수집 (요청 대부분이 응답 대기라 스레드로 충분)
     with ThreadPoolExecutor(len(GAMES)) as pool:
-        return list(pool.map(lambda g: collect(g[5], g[2]), GAMES))
+        return list(pool.map(lambda g: collect(g[5], g[2], g[0] in KEEP_CASE), GAMES))
 
 # ---------- 기록 ----------
 
@@ -399,7 +425,7 @@ if __name__ == "__main__":
         done_set = set(done)
         if manual:
             # 수동 입력: 이미 보낸 코드라도 그대로 보냄
-            codes = {c: "" for c in parse_codes(os.environ.get(env, ""))}
+            codes = {c: "" for c in parse_codes(os.environ.get(env, ""), key in KEEP_CASE)}
         else:
             # 자동 수집: 아직 보내지 않은 코드만
             codes = {c: r for c, r in found.items() if c not in done_set}
