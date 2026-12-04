@@ -1,6 +1,6 @@
 # 🎁 게임 쿠폰 알림
 
-원신, 붕괴 스타레일, 젠레스 존 제로, 명조의 **새 쿠폰 코드를 자동으로 수집**해서, 코드가 미리 채워진 교환 링크를 GitHub Actions로 디스코드에 보내 주는 스크립트입니다. 직접 코드를 넣어 링크를 만들 수도 있습니다.
+원신, 붕괴 스타레일, 젠레스 존 제로, 명조, 쁘띠 플래닛의 **새 쿠폰 코드를 자동으로 수집**해서, 코드가 미리 채워진 교환 링크를 GitHub Actions로 디스코드에 보내 주는 스크립트입니다. 직접 코드를 넣어 링크를 만들 수도 있습니다.
 
 ### "쿠폰 코드 찾아다니고 하나하나 복사해서 붙여넣기 귀찮은 사람들을 위한 스크립트"
 
@@ -12,10 +12,13 @@
 | 붕괴: 스타레일 (Honkai: Star Rail) | `https://hsr.hoyoverse.com/gift?code={코드}` |
 | 젠레스 존 제로 (Zenless Zone Zero) | `https://zenless.hoyoverse.com/redemption?code={코드}` |
 | 명조: 워더링 웨이브 (Wuthering Waves) | 웹 교환 페이지 없음 → 코드만 전송 |
+| 쁘띠 플래닛 (Petit Planet) | 웹 교환 페이지 없음 → 코드만 전송 |
 
 링크를 누르면 코드가 채워진 교환 페이지가 열립니다. 로그인하고 서버를 고른 뒤 **교환**만 누르면 됩니다.
 
 명조는 게임 안에서만 교환할 수 있어 링크·버튼 없이 코드와 입력 위치(터미널 → 설정 → 기타 설정 → 교환 코드)만 보내 드립니다.
+
+쁘띠 플래닛도 게임 안에서만 교환할 수 있어 코드와 입력 위치(설정 → 계정 → 교환 코드)만 보내 드립니다.
 
 ## 🔎 코드 수집처
 
@@ -25,6 +28,7 @@
 | [Ennead API](https://api.ennead.cc/mihoyo/genshin/codes) | 비공식 공개 API. **seria가 실패할 때만** 대신 사용 (한 묶음에서 하나만 쓸 수 있는 코드까지 전부 실려 있어 평소엔 쓰지 않음) |
 | HoYoLAB 게임 가이드 | 공식. 특별 방송 코드가 공개된 기간에만 채워짐 |
 | [명조 Fandom 위키](https://wutheringwaves.fandom.com/wiki/Redemption_Code) | 명조 전용. Active 표에서 만료일이 지난 코드는 제외 |
+| [Petit Planet Wiki](https://petitplanet.wiki/Redemption_Code) | 쁘띠 플래닛 전용. 만료일(UTC)이 지난 코드와 한 묶음의 나머지 코드는 제외 |
 
 모두 무료이며 로그인·API 키가 필요 없습니다. 한쪽이 실패해도 나머지로 계속 진행합니다.
 
@@ -104,12 +108,13 @@ repo → **Actions** → **Game Coupon Notifier** → **Run workflow**에서 게
 붕괴 스타레일:   STARRAIL
 젠레스 존 제로:  ZZZ2026
 명조:           WUTHERINGGIFT
+쁘띠 플래닛:     PTPL1204
 ```
 
 터미널(gh CLI)에서:
 
 ```bash
-gh workflow run coupon.yml -f genshin="ABC123 DEF456" -f hsr="STARRAIL" -f wuwa="WUTHERINGGIFT"
+gh workflow run coupon.yml -f genshin="ABC123 DEF456" -f hsr="STARRAIL" -f wuwa="WUTHERINGGIFT" -f petit="PTPL1204"
 ```
 
 > 💡 GitHub 모바일 앱에서도 **Actions** 탭에서 바로 실행할 수 있습니다.
@@ -125,7 +130,7 @@ gh workflow run coupon.yml -f genshin="ABC123 DEF456" -f hsr="STARRAIL" -f wuwa=
 
 버튼: `원신 VESNAONPATROL` `젠존제 ZZZINK32`
 
-- 명조는 버튼이 붙지 않습니다.
+- 명조·쁘띠 플래닛은 버튼이 붙지 않습니다.
 - 보상 아이템은 게임 데이터(원신·스타레일: yatta.moe, 젠레스: HoYoWiki, 명조: encore.moe)에서 가져온 공식 한국어 이름으로 표시합니다. 목록에 없는 아이템은 영어로 표시됩니다.
 - 코드는 대문자로 바뀌고, 중복은 입력 순서를 유지한 채 제거됩니다.
 - 버튼은 최대 25개까지 붙습니다. 넘치는 코드는 임베드 링크로만 제공됩니다.

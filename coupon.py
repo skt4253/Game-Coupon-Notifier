@@ -1,4 +1,5 @@
 import os, re, json, requests
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone, timedelta
 
 DISCORD_WEBHOOK = os.environ["DISCORD_WEBHOOK_URL"]
@@ -8,11 +9,18 @@ MAX_BUTTONS = 25   # 디스코드 메시지당 버튼 최대 개수 (한 줄 5�
 FIELD_LIMIT = 1024 # 임베드 필드 값 최대 길이
 SENT_FILE = "sent.json"  # 이미 보낸 코드 기록
 
+# 모든 요청이 연결을 재사용하도록 세션 하나를 공유 (위키는 User-Agent가 필요)
+HTTP = requests.Session()
+HTTP.headers["User-Agent"] = "Game-Coupon-Notifier (GitHub Actions)"
+
 # 외부에서 가져온 값은 이 형식에 맞는 코드만 사용 (링크/마크다운 주입 방지)
 CODE_RE = re.compile(r"^[A-Z0-9]{4,30}$")
 
-# 웹 교환 페이지가 없는 게임(명조)은 코드와 함께 이 안내를 보여 줌
-WUWA_GUIDE = "게임 내 터미널 → 설정 → 기타 설정 → 교환 코드에 입력하세요."
+# 웹 교환 페이지가 없는 게임은 코드와 함께 입력 위치 안내를 보여 줌
+GUIDES = {
+    "wuwa":   "게임 내 터미널 → 설정 → 기타 설정 → 교환 코드에 입력하세요.",
+    "petit":  "게임 내 설정 → 계정 → 교환 코드에 입력하세요.",
+}
 
 # 보상 아이템 한국어 이름 (게임 데이터 기준, 영어 이름은 소문자로 비교)
 ITEM_KO = {
@@ -181,14 +189,14 @@ def format_rewards(s):
 
 def fetch_seria(game):
     # 비공식 공개 API: https://hoyo-codes.seria.moe
-    r = requests.get("https://hoyo-codes.seria.moe/codes", params={"game": game}, timeout=TIMEOUT)
+    r = HTTP.get("https://hoyo-codes.seria.moe/codes", params={"game": game}, timeout=TIMEOUT)
     r.raise_for_status()
     return [(c.get("code", ""), c.get("rewards", "")) for c in r.json().get("codes", []) if c.get("status") == "OK"]
 
 def fetch_ennead(game):
     # 비공식 공개 API: https://api.ennead.cc — seria가 실패할 때만 쓰는 예비용
     # (한 묶음에서 하나만 쓸 수 있는 코드까지 전부 실려 있어 평소엔 쓰지 않음)
-    r = requests.get(f"https://api.ennead.cc/mihoyo/{game}/codes", timeout=TIMEOUT)
+    r = HTTP.get(f"https://api.ennead.cc/mihoyo/{game}/codes", timeout=TIMEOUT)
     r.raise_for_status()
     codes = []
     for c in r.json().get("active", []):
@@ -199,8 +207,8 @@ def fetch_ennead(game):
 
 def fetch_hoyolab(game_id):
     # HoYoLAB 게임 가이드 페이지의 교환 코드 모듈 (방송 코드가 있을 때만 채워짐)
-    r = requests.get("https://bbs-api-os.hoyolab.com/community/painter/wapi/circle/channel/guide/material",
-                     params={"game_id": game_id}, headers={"x-rpc-language": "ko-kr"}, timeout=TIMEOUT)
+    r = HTTP.get("https://bbs-api-os.hoyolab.com/community/painter/wapi/circle/channel/guide/material",
+                 params={"game_id": game_id}, headers={"x-rpc-language": "ko-kr"}, timeout=TIMEOUT)
     r.raise_for_status()
     codes = []
     for m in (r.json().get("data") or {}).get("modules") or []:
@@ -211,13 +219,16 @@ def fetch_hoyolab(game_id):
 MONTHS = {m: i for i, m in enumerate(["January", "February", "March", "April", "May", "June", "July",
                                       "August", "September", "October", "November", "December"], 1)}
 
+def fetch_wikitext(api):
+    # MediaWiki 위키의 Redemption_Code 문서 원문
+    r = HTTP.get(api, params={"action": "parse", "page": "Redemption_Code", "prop": "wikitext", "format": "json"},
+                 timeout=TIMEOUT)
+    r.raise_for_status()
+    return r.json()["parse"]["wikitext"]["*"]
+
 def fetch_wuwa_wiki(_):
     # 명조 Fandom 위키의 Redemption Code 문서 중 Active 표. 위키 갱신이 늦어 만료일로 한 번 더 거름
-    r = requests.get("https://wutheringwaves.fandom.com/api.php",
-                     params={"action": "parse", "page": "Redemption_Code", "prop": "wikitext", "format": "json"},
-                     headers={"User-Agent": "Game-Coupon-Notifier (GitHub Actions)"}, timeout=TIMEOUT)
-    r.raise_for_status()
-    text = r.json()["parse"]["wikitext"]["*"]
+    text = fetch_wikitext("https://wutheringwaves.fandom.com/api.php")
     active = text.split("===Active===", 1)[1].split("===", 1)[0]
 
     now = datetime.now(timezone(timedelta(hours=-8)))  # 위키 만료 시각은 PT 기준 (PST로 넉넉하게)
@@ -236,6 +247,27 @@ def fetch_wuwa_wiki(_):
         codes.append((code.group(1), rewards.group(1) if rewards else ""))
     return codes
 
+def fetch_petit_wiki(_):
+    # 쁘띠 플래닛 위키(petitplanet.wiki)의 Redemption Code 문서. 행 형식:
+    # {{Code Row|코드|서버|notacode=no|보상(Name*N;...)|발견일|만료일(UTC, YYYY-MM-DD)|...}}
+    text = re.sub(r"<!--.*?-->", "", fetch_wikitext("https://petitplanet.wiki/api.php"), flags=re.S)  # 주석 속 예시 행 제외
+
+    now = datetime.now(timezone.utc)
+    codes = []
+    for row in re.findall(r"\{\{Code Row\|(.*?)\}\}", text, flags=re.S):
+        args = [a.strip() for a in re.sub(r"<ref>.*?</ref>", "", row, flags=re.S).split("|")]
+        named = dict(a.split("=", 1) for a in args if "=" in a)
+        pos = [a for a in args if "=" not in a]
+        if named.get("notacode", "no").strip() != "no" or len(pos) < 2:
+            continue
+        # 같은 묶음 코드(;로 구분)는 하나만 쓸 수 있으므로 첫 번째만 사용
+        code, rewards = pos[0].split(";")[0], pos[2] if len(pos) > 2 else ""
+        until = re.match(r"(\d{4})-(\d{2})-(\d{2})", pos[4]) if len(pos) > 4 else None
+        if until and now > datetime(*map(int, until.groups()), 23, 59, tzinfo=timezone.utc):
+            continue
+        codes.append((code, rewards))
+    return codes
+
 # (키, 수동 입력 환경변수, 게임 이름, 버튼용 짧은 이름, 교환 URL(없으면 None),
 #  수집처 [(이름, 함수, 인자[, 실패 시 대신 쓸 (이름, 함수, 인자)])])
 GAMES = [
@@ -247,26 +279,34 @@ GAMES = [
      [("seria", fetch_seria, "nap",     ("ennead", fetch_ennead, "zenless")),  ("hoyolab", fetch_hoyolab, 8)]),
     ("wuwa",    "WUWA",    "명조",          "명조",   None,
      [("wiki", fetch_wuwa_wiki, None)]),
+    ("petit",   "PETIT",   "쁘띠 플래닛",    "쁘띠",   None,
+     [("wiki", fetch_petit_wiki, None)]),
 ]
 
 def collect(sources, name):
-    # 코드 → 보상. 실패하면 예비 수집처로 대신하고, 그것도 없거나 실패하면 나머지로 계속 진행
-    found = {}
+    # 코드 → 보상, 로그. 실패하면 예비 수집처로 대신하고, 그것도 없거나 실패하면 나머지로 계속 진행
+    # (게임별로 동시에 실행되므로 로그는 모아 두었다가 게임 순서대로 출력)
+    found, log = {}, []
     for primary in sources:
         for label, fetch, arg in [primary[:3], *primary[3:]]:
             try:
                 items = fetch(arg)
                 break
             except Exception as e:
-                print(f"[WARN] {name} {label} 수집 실패: {type(e).__name__}")
+                log.append(f"[WARN] {name} {label} 수집 실패: {type(e).__name__}")
         else:
             continue
         for code, rewards in items:
             code = str(code).strip().upper()
             if CODE_RE.match(code):
                 found[code] = found.get(code) or format_rewards(str(rewards))
-        print(f"[DEBUG] {name} {label}: {len(items)}개")
-    return found
+        log.append(f"[DEBUG] {name} {label}: {len(items)}개")
+    return found, log
+
+def collect_all():
+    # 모든 게임을 동시에 수집 (요청 대부분이 응답 대기라 스레드로 충분)
+    with ThreadPoolExecutor(len(GAMES)) as pool:
+        return list(pool.map(lambda g: collect(g[5], g[2]), GAMES))
 
 # ---------- 기록 ----------
 
@@ -297,16 +337,16 @@ def make_fields(name, lines):
     return fields
 
 def build_message(title, per_game):
-    # per_game: [(게임 이름, 짧은 이름, 교환 URL 또는 None, {코드: 보상})]
+    # per_game: [(게임 이름, 짧은 이름, 교환 URL 또는 None, 입력 위치 안내 또는 None, {코드: 보상})]
     fields, buttons, overflow = [], [], False
 
-    for name, short, url, codes in per_game:
+    for name, short, url, guide, codes in per_game:
         if not codes:
             continue
         if url is None:
             # 웹 교환 페이지가 없으면 복사하기 쉬운 코드 블록 + 입력 위치 안내, 버튼 없음
             lines = [f"`{c}`" + (f" · {r}" if r else "") for c, r in codes.items()]
-            fields += make_fields(name, lines + [f"*{WUWA_GUIDE}*"])
+            fields += make_fields(name, lines + ([f"*{guide}*"] if guide else []))
             continue
         lines = [f"[{c}]({url.format(c)})" + (f" · {r}" if r else "") for c, r in codes.items()]
         fields += make_fields(name, lines)
@@ -333,7 +373,7 @@ def build_message(title, per_game):
 def send_discord(payload):
     # 일반 웹훅은 with_components=true 를 붙여야 링크 버튼이 표시됨
     try:
-        r = requests.post(DISCORD_WEBHOOK, params={"with_components": "true"}, json=payload, timeout=TIMEOUT)
+        r = HTTP.post(DISCORD_WEBHOOK, params={"with_components": "true"}, json=payload, timeout=TIMEOUT)
         if not r.ok:
             print(f"[WARN] 디스코드 전송 실패: HTTP {r.status_code} {r.text[:200]}")
             return False
@@ -348,18 +388,25 @@ if __name__ == "__main__":
     sent = load_sent()
     manual = any(os.environ.get(env, "").strip() for _, env, *_ in GAMES)
 
+    # 수동 입력이면 수집하지 않음
+    collected = [({}, [])] * len(GAMES) if manual else collect_all()
+
     per_game, new_sent = [], {}
-    for key, env, name, short, url, sources in GAMES:
+    for (key, env, name, short, url, _), (found, log) in zip(GAMES, collected):
+        for line in log:
+            print(line)
+        done = sent.get(key, [])
+        done_set = set(done)
         if manual:
             # 수동 입력: 이미 보낸 코드라도 그대로 보냄
             codes = {c: "" for c in parse_codes(os.environ.get(env, ""))}
         else:
             # 자동 수집: 아직 보내지 않은 코드만
-            codes = {c: r for c, r in collect(sources, name).items() if c not in sent.get(key, [])}
+            codes = {c: r for c, r in found.items() if c not in done_set}
         if codes:
             print(f"[DEBUG] {name} 전송 대상: {', '.join(codes)}")
-        per_game.append((name, short, url, codes))
-        new_sent[key] = sent.get(key, []) + [c for c in codes if c not in sent.get(key, [])]
+        per_game.append((name, short, url, GUIDES.get(key), codes))
+        new_sent[key] = done + [c for c in codes if c not in done_set]
 
     title = "🎁 쿠폰 교환 링크" if manual else "🎁 새 쿠폰 교환 링크"
     payload = build_message(title, per_game)

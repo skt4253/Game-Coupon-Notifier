@@ -17,6 +17,9 @@ on:
       wuwa:
         description: '명조 코드 (공백/쉼표 구분, 링크 없이 코드만 전송)'
         required: false
+      petit:
+        description: '쁘띠 플래닛 코드 (공백/쉼표 구분, 링크 없이 코드만 전송)'
+        required: false
 
 permissions:
   contents: read
@@ -49,6 +52,7 @@ jobs:
           HSR: ${{ inputs.hsr }}
           ZZZ: ${{ inputs.zzz }}
           WUWA: ${{ inputs.wuwa }}
+          PETIT: ${{ inputs.petit }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
       - name: 보낸 코드 기록 저장
         # 기록은 repo가 아닌 Actions 캐시에 보관 (Fork·복사해도 따라가지 않음). 내용이 바뀐 경우만 저장
