@@ -11,9 +11,9 @@ on:
       hsr:
         description: '붕괴 스타레일 코드 (공백/쉼표 구분)'
         required: false
-      zzz:
-        description: '젠레스 존 제로 코드 (공백/쉼표 구분)'
-        required: false
+      # zzz:
+      #   description: '젠레스 존 제로 코드 (공백/쉼표 구분)'
+      #   required: false
       wuwa:
         description: '명조 코드 (공백/쉼표 구분, 링크 없이 코드만 전송)'
         required: false
@@ -53,7 +53,7 @@ jobs:
         env:
           GENSHIN: ${{ inputs.genshin }}
           HSR: ${{ inputs.hsr }}
-          ZZZ: ${{ inputs.zzz }}
+          # ZZZ: ${{ inputs.zzz }}
           WUWA: ${{ inputs.wuwa }}
           PETIT: ${{ inputs.petit }}
           R1999: ${{ inputs.r1999 }}
