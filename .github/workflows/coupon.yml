@@ -14,9 +14,9 @@ on:
       # zzz:
       #   description: '젠레스 존 제로 코드 (공백/쉼표 구분)'
       #   required: false
-      wuwa:
-        description: '명조 코드 (공백/쉼표 구분, 링크 없이 코드만 전송)'
-        required: false
+      # wuwa:
+      #   description: '명조 코드 (공백/쉼표 구분, 링크 없이 코드만 전송)'
+      #   required: false
       petit:
         description: '쁘띠 플래닛 코드 (공백/쉼표 구분, 링크 없이 코드만 전송)'
         required: false
@@ -54,7 +54,7 @@ jobs:
           GENSHIN: ${{ inputs.genshin }}
           HSR: ${{ inputs.hsr }}
           # ZZZ: ${{ inputs.zzz }}
-          WUWA: ${{ inputs.wuwa }}
+          # WUWA: ${{ inputs.wuwa }}
           PETIT: ${{ inputs.petit }}
           R1999: ${{ inputs.r1999 }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}

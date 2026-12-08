@@ -1,4 +1,4 @@
-import os, re, json, html, requests
+import os, re, json, html, time, requests
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone, timedelta
 
@@ -8,6 +8,7 @@ TIMEOUT = 20
 MAX_BUTTONS = 25   # 디스코드 메시지당 버튼 최대 개수 (한 줄 5개 × 5줄)
 FIELD_LIMIT = 1024 # 임베드 필드 값 최대 길이
 SENT_FILE = "sent.json"  # 이미 보낸 코드 기록
+SUPPRESS_NOTIFICATIONS = 1 << 12  # 디스코드 메시지 플래그: 알림 없이 전송
 
 # 모든 요청이 연결을 재사용하도록 세션 하나를 공유 (위키는 User-Agent가 필요)
 HTTP = requests.Session()
@@ -21,7 +22,7 @@ KEEP_CASE = {"r1999"}
 
 # 웹 교환 페이지가 없는 게임은 코드와 함께 입력 위치 안내를 보여 줌
 GUIDES = {
-    "wuwa":   "게임 내 터미널 → 설정 → 기타 설정 → 교환 코드에 입력하세요.",
+    # "wuwa":   "게임 내 터미널 → 설정 → 기타 설정 → 교환 코드에 입력하세요.",
     "petit":  "게임 내 설정 → 계정 → 교환 코드에 입력하세요.",
     "r1999":  "게임 내 좌측 하단 메뉴 → 설정 → 교환 코드에 입력하세요.",
 }
@@ -126,23 +127,23 @@ ITEM_KO = {
     # "w-engine energy module": "W-엔진 에너지 모듈",
     # "w-engine power supply": "변조 W-엔진 전원",
     # 명조
-    "advanced enclosure tank": "고급 습유물 밀봉 상자",
-    "advanced energy core": "고급 에너지 코어",
-    "advanced resonance potion": "고급 공명 촉진제",
-    "advanced revival inhaler": "고급 흡입식 소생제",
-    "advanced sealed tube": "고급 비밀음파 통",
-    "astrite": "별의 소리",
-    "forgery premium supply": "응소 특급 물자 상자",
-    "medium energy bag": "중급 에너지 주머니",
-    "medium energy core": "중급 에너지 코어",
-    "medium nutrient block": "중급 영양제",
-    "medium resonance potion": "중급 공명 촉진제",
-    "medium revival inhaler": "중급 흡입식 소생제",
-    "premium enclosure tank": "특급 습유물 밀봉 상자",
-    "premium resonance potion": "특급 공명 촉진제",
-    "premium tuner": "특급 튜너",
-    "shell credit": "클램 코인",
-    "weekly challenge supply pack": "군가의 중주 물자 상자",
+    # "advanced enclosure tank": "고급 습유물 밀봉 상자",
+    # "advanced energy core": "고급 에너지 코어",
+    # "advanced resonance potion": "고급 공명 촉진제",
+    # "advanced revival inhaler": "고급 흡입식 소생제",
+    # "advanced sealed tube": "고급 비밀음파 통",
+    # "astrite": "별의 소리",
+    # "forgery premium supply": "응소 특급 물자 상자",
+    # "medium energy bag": "중급 에너지 주머니",
+    # "medium energy core": "중급 에너지 코어",
+    # "medium nutrient block": "중급 영양제",
+    # "medium resonance potion": "중급 공명 촉진제",
+    # "medium revival inhaler": "중급 흡입식 소생제",
+    # "premium enclosure tank": "특급 습유물 밀봉 상자",
+    # "premium resonance potion": "특급 공명 촉진제",
+    # "premium tuner": "특급 튜너",
+    # "shell credit": "클램 코인",
+    # "weekly challenge supply pack": "군가의 중주 물자 상자",
 }
 
 def parse_codes(s, keep_case=False):
@@ -299,8 +300,8 @@ GAMES = [
      [("seria", fetch_seria, "hkrpg",   ("ennead", fetch_ennead, "starrail")), ("hoyolab", fetch_hoyolab, 6)]),
     # ("zzz",     "ZZZ",     "젠레스 존 제로", "젠존제", "https://zenless.hoyoverse.com/redemption?code={}",
     #  [("seria", fetch_seria, "nap",     ("ennead", fetch_ennead, "zenless")),  ("hoyolab", fetch_hoyolab, 8)]),
-    ("wuwa",    "WUWA",    "명조",          "명조",   None,
-     [("wiki", fetch_wuwa_wiki, None)]),
+    # ("wuwa",    "WUWA",    "명조",          "명조",   None,
+    #  [("wiki", fetch_wuwa_wiki, None)]),
     ("petit",   "PETIT",   "쁘띠 플래닛",    "쁘띠",   None,
      [("wiki", fetch_petit_wiki, None)]),
     ("r1999",   "R1999",   "리버스: 1999",   "리버스", None,
@@ -370,8 +371,8 @@ def build_message(title, per_game):
         if not codes:
             continue
         if url is None:
-            # 웹 교환 페이지가 없으면 복사하기 쉬운 코드 블록 + 입력 위치 안내, 버튼 없음
-            lines = [f"`{c}`" + (f" · {r}" if r else "") for c, r in codes.items()]
+            # 웹 교환 페이지가 없으면 코드마다 코드 블록(복사 버튼 표시) + 입력 위치 안내, 버튼 없음
+            lines = [f"```\n{c}\n```" + (r or "") for c, r in codes.items()]
             fields += make_fields(name, lines + ([f"*{guide}*"] if guide else []))
             continue
         lines = [f"[{c}]({url.format(c)})" + (f" · {r}" if r else "") for c, r in codes.items()]
@@ -396,10 +397,21 @@ def build_message(title, per_game):
         payload["components"] = [{"type": 1, "components": buttons[i:i + 5]} for i in range(0, len(buttons), 5)]
     return payload
 
+def copy_messages(per_game):
+    # 웹 교환 페이지가 없는 게임은 코드마다 코드만 담은 메시지를 따로 보냄
+    # (모바일은 메시지 전체 복사만 되므로, 길게 눌러 "텍스트 복사"하면 코드만 복사됨)
+    return [{"content": c, "flags": SUPPRESS_NOTIFICATIONS, "allowed_mentions": {"parse": []}}
+            for _, _, url, _, codes in per_game if url is None for c in codes]
+
 def send_discord(payload):
     # 일반 웹훅은 with_components=true 를 붙여야 링크 버튼이 표시됨
     try:
-        r = HTTP.post(DISCORD_WEBHOOK, params={"with_components": "true"}, json=payload, timeout=TIMEOUT)
+        for _ in range(3):
+            r = HTTP.post(DISCORD_WEBHOOK, params={"with_components": "true"}, json=payload, timeout=TIMEOUT)
+            if r.status_code != 429:
+                break
+            # 연속 전송으로 속도 제한에 걸리면 알려 준 시간만큼 기다렸다가 다시 보냄
+            time.sleep(min(float(r.json().get("retry_after", 1)), 10))
         if not r.ok:
             print(f"[WARN] 디스코드 전송 실패: HTTP {r.status_code} {r.text[:200]}")
             return False
@@ -442,4 +454,7 @@ if __name__ == "__main__":
     if not send_discord(payload):
         raise SystemExit(1)
     save_sent(new_sent)
+    # 복사용 메시지는 실패해도 임베드에 코드가 이미 있으므로 경고만 남김
+    for msg in copy_messages(per_game):
+        send_discord(msg)
     print("✅ 쿠폰 교환 링크 전송 완료")
